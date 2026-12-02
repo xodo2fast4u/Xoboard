@@ -89,7 +89,7 @@ final class FontStyles {
         int i = 0;
         while (i < text.length()) {
             int cp = text.codePointAt(i);
-            sb.append(map.apply(cp));
+            sb.append(cp >= '0' && cp <= '9' ? cps(cp) : map.apply(cp));
             i += Character.charCount(cp);
         }
         return sb.toString();

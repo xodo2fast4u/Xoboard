@@ -543,7 +543,8 @@ input method.
 
 The release build reads `keystore.properties` from the project root. If that
 file exists, it must contain the release keystore path, store password, key
-alias and key password. The project checkout used by the maintainer has a
+alias and key password. A relative `storeFile` path is resolved from the
+project root. The project checkout used by the maintainer has a
 release keystore configured locally; signing credentials and the keystore are
 excluded from version control. If no `keystore.properties` is present, Gradle
 uses the Android debug key to sign the release variant, which is not suitable

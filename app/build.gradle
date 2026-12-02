@@ -25,8 +25,8 @@ android {
         applicationId = 'com.xodobyte.xoboard'
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = '1.0'
+        versionCode = 2
+        versionName = '1.1'
     }
 
     androidResources {
@@ -36,7 +36,7 @@ android {
     if (releasePropertiesFile.exists()) {
         signingConfigs {
             release {
-                storeFile = file(releaseProperties.getProperty('storeFile'))
+                storeFile = rootProject.file(releaseProperties.getProperty('storeFile'))
                 storePassword = releaseProperties.getProperty('storePassword')
                 keyAlias = releaseProperties.getProperty('keyAlias')
                 keyPassword = releaseProperties.getProperty('keyPassword')

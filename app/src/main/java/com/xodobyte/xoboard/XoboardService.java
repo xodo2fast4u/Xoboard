@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -26,6 +27,7 @@ import android.widget.GridView;
 import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -39,6 +41,10 @@ public class XoboardService extends InputMethodService {
 
     private static final String[] LETTER_ROWS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
     private static final String[] SYMBOL_ROWS = {"1234567890", "@#$_&-+()/", "*\"':;!?"};
+    private static final int PAGE_ALPHA = 0;
+    private static final int PAGE_SYMBOLS = 1;
+    private static final int PAGE_NUMERIC = 2;
+    private static final int PAGE_MORE_SYMBOLS = 3;
     private static final int MODE_KEYS = 0;
     private static final int MODE_CLIP = 1;
     private static final int MODE_FONTS = 2;
@@ -63,7 +69,7 @@ public class XoboardService extends InputMethodService {
 
     private boolean shifted;
     private boolean capsLock;
-    private boolean symbols;
+    private int keyboardPage = PAGE_ALPHA;
     private boolean shiftLongPressed;
     private int mode;
     private int activeStyle;
@@ -114,7 +120,7 @@ public class XoboardService extends InputMethodService {
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         mode = MODE_KEYS;
-        symbols = false;
+        keyboardPage = PAGE_ALPHA;
         capsLock = false;
         activeStyle = XoPrefs.get(this).getInt(XoPrefs.KEY_ACTIVE_STYLE, 0);
         shifted = wantsCapital(info);
@@ -203,29 +209,60 @@ public class XoboardService extends InputMethodService {
         LinearLayout area = new LinearLayout(this);
         area.setOrientation(LinearLayout.VERTICAL);
         area.setPadding(0, dp(4), 0, 0);
+        switch (keyboardPage) {
+            case PAGE_SYMBOLS:
+                buildCharacterRows(area, SYMBOL_ROWS, false);
+                area.addView(symbolsBottomRow());
+                break;
+            case PAGE_NUMERIC:
+                buildNumericPage(area);
+                break;
+            case PAGE_MORE_SYMBOLS:
+                buildMoreSymbolsPage(area);
+                break;
+            default:
+                buildCharacterRows(area, LETTER_ROWS, true);
+                area.addView(alphaBottomRow());
+                break;
+        }
+        updateLabels();
+        return area;
+    }
 
-        String[] rows = symbols ? SYMBOL_ROWS : LETTER_ROWS;
+    private void buildCharacterRows(LinearLayout area, String[] rows, boolean alpha) {
         for (int r = 0; r < rows.length; r++) {
             LinearLayout line = new LinearLayout(this);
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(Gravity.CENTER);
-            if (r == 1 && !symbols) {
+            if (r == 1 && alpha) {
                 line.addView(spacer(0.5f));
             }
-            if (r == 2 && !symbols) {
+            if (r == 2 && alpha) {
                 line.addView(buildShift());
+            } else if (r == 2 && !alpha && keyboardPage == PAGE_SYMBOLS) {
+                TextView more = keyView("=\\<", theme.special, theme.text, 1.5f);
+                more.setTextSize(13f);
+                bindKey(more, () -> setKeyboardPage(PAGE_MORE_SYMBOLS), false);
+                line.addView(more);
+            } else if (r == 2 && !alpha) {
+                TextView symbols = keyView("?123", theme.special, theme.text, 1.5f);
+                symbols.setTextSize(14f);
+                bindKey(symbols, () -> setKeyboardPage(PAGE_SYMBOLS), false);
+                line.addView(symbols);
             }
             for (int c = 0; c < rows[r].length(); c++) {
                 final String label = String.valueOf(rows[r].charAt(c));
                 TextView key = keyView(label, theme.key, theme.text, 1f);
                 key.setTag(label);
-                if (!symbols) {
+                if (alpha) {
                     letterKeys.add(key);
+                    bindCharacterKey(key, label);
+                } else {
+                    bindKey(key, () -> onText(label), false);
                 }
-                bindKey(key, () -> onText(label), false);
                 line.addView(key);
             }
-            if (r == 1 && !symbols) {
+            if (r == 1 && alpha) {
                 line.addView(spacer(0.5f));
             }
             if (r == 2) {
@@ -233,9 +270,131 @@ public class XoboardService extends InputMethodService {
             }
             area.addView(line);
         }
-        area.addView(bottomRow());
-        updateLabels();
-        return area;
+    }
+
+    private void buildNumericPage(LinearLayout area) {
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setLayoutParams(lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        LinearLayout keypad = new LinearLayout(this);
+        keypad.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout operators = new LinearLayout(this);
+        operators.setOrientation(LinearLayout.VERTICAL);
+        operators.setBackground(rounded(theme.special, 8));
+        String[] operatorLabels = {"+", "−", "*", "/"};
+        for (String operator : operatorLabels) {
+            TextView key = new TextView(this);
+            key.setText(operator);
+            key.setTextColor(theme.text);
+            key.setTextSize(18f);
+            key.setGravity(Gravity.CENTER);
+            bindKey(key, () -> onText(operator), false);
+            operators.addView(key, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
+        keypad.addView(operators, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f));
+
+        String[][] digits = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}};
+        String[] rightLabels = {"%", "↵", null};
+        for (int row = 0; row < digits.length; row++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (String digit : digits[row]) {
+                addTextKey(line, digit, theme.key, theme.text, 2f, 24f, () -> onText(digit));
+            }
+            if (row < 2) {
+                addTextKey(line, rightLabels[row], theme.special, theme.text, 1.25f, 20f,
+                        row == 0 ? () -> onText("%") : this::newLine);
+            } else {
+                line.addView(backspaceKey(), lp(0, dp(50), 1.25f));
+            }
+            grid.addView(line);
+        }
+        keypad.addView(grid, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 7.25f));
+        area.addView(keypad, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(168), 0));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        addPageKey(bottom, "ABC", 1.5f, PAGE_ALPHA, 14f);
+        addTextKey(bottom, ",", theme.key, theme.text, 1f, 18f, () -> onText(","));
+        TextView punctuation = keyView("!? #", theme.special, theme.text, 1.2f);
+        punctuation.setTextSize(13f);
+        bindKey(punctuation, () -> setKeyboardPage(PAGE_SYMBOLS), false);
+        bottom.addView(punctuation);
+        addTextKey(bottom, "0", theme.key, theme.text, 2f, 24f, () -> onText("0"));
+        addTextKey(bottom, "=", theme.key, theme.text, 1f, 20f, () -> onText("="));
+        addTextKey(bottom, ".", theme.key, theme.text, 1f, 18f, () -> onText("."));
+        addEnterKey(bottom, 1.5f);
+        area.addView(bottom);
+    }
+
+    private void buildMoreSymbolsPage(LinearLayout area) {
+        String[] rows = {"~`|•√π÷×§Δ", "£¢€¥^°={}\\"};
+        for (String row : rows) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < row.length(); i++) {
+                String symbol = String.valueOf(row.charAt(i));
+                addTextKey(line, symbol, theme.key, theme.text, 1f, 21f, () -> onText(symbol));
+            }
+            area.addView(line);
+        }
+        LinearLayout third = new LinearLayout(this);
+        third.setOrientation(LinearLayout.HORIZONTAL);
+        addPageKey(third, "?123", 1.5f, PAGE_SYMBOLS, 14f);
+        String[] symbols = {"%", "©", "®", "TM", "✓", "[", "]"};
+        for (String symbol : symbols) {
+            addTextKey(third, symbol, theme.key, theme.text, 1f,
+                    symbol.equals("TM") ? 14f : 20f, () -> onText(symbol));
+        }
+        third.addView(backspaceKey());
+        area.addView(third);
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        addPageKey(bottom, "ABC", 1.5f, PAGE_ALPHA, 14f);
+        addTextKey(bottom, "<", theme.special, theme.text, 1f, 18f, () -> onText("<"));
+        addPageKey(bottom, "12\n34", 1f, PAGE_NUMERIC, 12f);
+        addSpaceKey(bottom, 4f);
+        addTextKey(bottom, ">", theme.special, theme.text, 1f, 18f, () -> onText(">"));
+        addEnterKey(bottom, 1.5f);
+        area.addView(bottom);
+    }
+
+    private void addTextKey(LinearLayout row, String label, int background, int foreground,
+            float weight, float textSize, Runnable action) {
+        TextView key = keyView(label, background, foreground, weight);
+        key.setTextSize(textSize);
+        bindKey(key, action, false);
+        row.addView(key);
+    }
+
+    private void addPageKey(LinearLayout row, String label, float weight, int page, float textSize) {
+        TextView key = keyView(label, theme.special, theme.text, weight);
+        key.setTextSize(textSize);
+        bindKey(key, () -> setKeyboardPage(page), false);
+        row.addView(key);
+    }
+
+    private void addSpaceKey(LinearLayout row, float weight) {
+        TextView key = keyView("", theme.key, theme.text, weight);
+        bindKey(key, this::onSpace, false);
+        row.addView(key);
+    }
+
+    private void addEnterKey(LinearLayout row, float weight) {
+        boolean canSend = enterPerformsAction();
+        ImageView enter = iconKey(canSend ? R.drawable.ic_send : R.drawable.ic_enter,
+                theme.accent, 0xFFFFFFFF, weight);
+        enter.setContentDescription(canSend ? "Search or send" : "New line");
+        bindEnter(enter);
+        row.addView(enter);
+    }
+
+    private void setKeyboardPage(int page) {
+        keyboardPage = page;
+        buildAll();
     }
 
     private ImageView buildShift() {
@@ -272,17 +431,14 @@ public class XoboardService extends InputMethodService {
         return key;
     }
 
-    private LinearLayout bottomRow() {
+    private LinearLayout alphaBottomRow() {
         LinearLayout line = new LinearLayout(this);
         line.setOrientation(LinearLayout.HORIZONTAL);
         line.setGravity(Gravity.CENTER);
 
-        TextView modeKey = keyView(symbols ? "ABC" : "?123", theme.special, theme.text, 1.5f);
+        TextView modeKey = keyView("?123", theme.special, theme.text, 1.5f);
         modeKey.setTextSize(16f);
-        bindKey(modeKey, () -> {
-            symbols = !symbols;
-            buildAll();
-        }, false);
+        bindKey(modeKey, () -> setKeyboardPage(PAGE_SYMBOLS), false);
 
         TextView comma = keyView(",", theme.key, theme.text, 1f);
         bindKey(comma, () -> onText(","), false);
@@ -314,6 +470,158 @@ public class XoboardService extends InputMethodService {
         line.addView(period);
         line.addView(enter);
         return line;
+    }
+
+    private LinearLayout symbolsBottomRow() {
+        LinearLayout line = new LinearLayout(this);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER);
+        addPageKey(line, "ABC", 1.5f, PAGE_ALPHA, 14f);
+        addTextKey(line, ",", theme.key, theme.text, 1f, 18f, () -> onText(","));
+        addPageKey(line, "12\n34", 1f, PAGE_NUMERIC, 12f);
+        addSpaceKey(line, 4f);
+        addTextKey(line, ".", theme.key, theme.text, 1f, 18f, () -> onText("."));
+        addEnterKey(line, 1.5f);
+        return line;
+    }
+
+    private void bindCharacterKey(View key, String label) {
+        String[] alternatives = alternateCharacters(label);
+        if (alternatives.length == 0) {
+            bindKey(key, () -> onText(label), false);
+            return;
+        }
+        String[] popupChoices = alternateChoices(label, alternatives);
+        int baseSelection = alternatives.length / 2;
+        final boolean[] popupShown = {false};
+        final int[] selected = {baseSelection};
+        final PopupWindow[] popup = {null};
+        final Runnable showPopup = () -> {
+            popupShown[0] = true;
+            popup[0] = showAlternates(key, popupChoices, selected);
+        };
+        key.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    popupShown[0] = false;
+                    selected[0] = baseSelection;
+                    v.setAlpha(0.6f);
+                    haptic(v);
+                    handler.postDelayed(showPopup, LONG_PRESS_MS);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (popupShown[0] && popup[0] != null) {
+                        updateAlternateSelection(popup[0], popupChoices.length,
+                            baseSelection, event.getRawX(), event.getRawY(), selected);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    handler.removeCallbacks(showPopup);
+                    v.setAlpha(1f);
+                    if (popupShown[0]) {
+                        onText(popupChoices[selected[0]]);
+                    } else {
+                        onText(label);
+                    }
+                    dismissPopup(popup[0]);
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    handler.removeCallbacks(showPopup);
+                    v.setAlpha(1f);
+                    dismissPopup(popup[0]);
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private String[] alternateChoices(String base, String[] alternatives) {
+        String[] choices = new String[alternatives.length + 1];
+        int baseIndex = alternatives.length / 2;
+        choices[baseIndex] = base;
+        int alternativeIndex = 0;
+        for (int i = 0; i < choices.length; i++) {
+            if (i != baseIndex) {
+                choices[i] = alternatives[alternativeIndex++];
+            }
+        }
+        return choices;
+    }
+
+    private String[] alternateCharacters(String label) {
+        switch (label) {
+            case "q": return new String[]{"1"};
+            case "w": return new String[]{"2"};
+            case "e": return new String[]{"3", "é", "è", "ê", "ë", "ē", "ę"};
+            case "r": return new String[]{"4"};
+            case "t": return new String[]{"5"};
+            case "y": return new String[]{"6", "ý", "ÿ"};
+            case "u": return new String[]{"7", "ú", "ù", "û", "ü", "ū"};
+            case "i": return new String[]{"8", "í", "ì", "î", "ï", "ī"};
+            case "o": return new String[]{"9", "ó", "ò", "ô", "ö", "õ", "ø", "œ"};
+            case "p": return new String[]{"0"};
+            case "a": return new String[]{"á", "à", "â", "ä", "ã", "å", "æ"};
+            case "s": return new String[]{"ß", "ś", "š"};
+            case "d": return new String[]{"ð"};
+            case "g": return new String[]{"ğ"};
+            case "h": return new String[]{"ħ"};
+            case "k": return new String[]{"ķ"};
+            case "l": return new String[]{"ł"};
+            case "z": return new String[]{"ž", "ź", "ż"};
+            case "c": return new String[]{"ç", "ć", "č"};
+            case "n": return new String[]{"ñ", "ń"};
+            default: return new String[0];
+        }
+    }
+
+    private PopupWindow showAlternates(View key, String[] choiceLabels, int[] selected) {
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int choiceWidth = Math.max(1, Math.min(dp(44), screenWidth / choiceLabels.length));
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        choices.setBackground(rounded(theme.special, 8));
+        choices.setElevation(dp(6));
+        for (int i = 0; i < choiceLabels.length; i++) {
+            TextView choice = new TextView(this);
+            choice.setText(shifted || capsLock ? choiceLabels[i].toUpperCase() : choiceLabels[i]);
+            choice.setTextColor(theme.text);
+            choice.setTextSize(21f);
+            choice.setGravity(Gravity.CENTER);
+            choice.setBackground(rounded(i == selected[0] ? theme.accent : theme.special, 7));
+            choices.addView(choice, new LinearLayout.LayoutParams(choiceWidth, dp(48)));
+        }
+        int popupWidth = choiceLabels.length * choiceWidth;
+        PopupWindow popup = new PopupWindow(choices, popupWidth, dp(48), false);
+        popup.setBackgroundDrawable(rounded(theme.special, 8));
+        popup.setOutsideTouchable(false);
+        popup.setElevation(dp(6));
+        int xOffset = key.getWidth() / 2 - popupWidth / 2;
+        popup.showAsDropDown(key, xOffset, -key.getHeight() - dp(52), Gravity.START);
+        return popup;
+    }
+
+        private void updateAlternateSelection(PopupWindow popup, int count, int defaultSelection,
+            float rawX, float rawY, int[] selected) {
+        int[] location = new int[2];
+        popup.getContentView().getLocationOnScreen(location);
+        if (rawY > location[1] + popup.getHeight()) {
+            selected[0] = defaultSelection;
+        } else {
+            int index = (int) ((rawX - location[0]) / Math.max(1, popup.getWidth() / count));
+            selected[0] = Math.max(0, Math.min(index, count - 1));
+        }
+        LinearLayout choices = (LinearLayout) popup.getContentView();
+        for (int i = 0; i < choices.getChildCount(); i++) {
+            choices.getChildAt(i).setBackground(rounded(
+                    i == selected[0] ? theme.accent : theme.special, 7));
+        }
+    }
+
+    private void dismissPopup(PopupWindow popup) {
+        if (popup != null && popup.isShowing()) {
+            popup.dismiss();
+        }
     }
 
     private void bindKey(View key, Runnable action, boolean repeat) {
@@ -383,10 +691,10 @@ public class XoboardService extends InputMethodService {
             return;
         }
         String out = s;
-        if (!symbols && (shifted || capsLock)) {
+        if (keyboardPage == PAGE_ALPHA && (shifted || capsLock)) {
             out = out.toUpperCase();
         }
-        if (activeStyle > 0) {
+        if (activeStyle > 0 && canApplyActiveStyle()) {
             out = FontStyles.apply(activeStyle, out);
         }
         ic.commitText(out, 1);
@@ -394,6 +702,20 @@ public class XoboardService extends InputMethodService {
             shifted = false;
             updateLabels();
         }
+    }
+
+    private boolean canApplyActiveStyle() {
+        EditorInfo info = getCurrentInputEditorInfo();
+        if (info == null) {
+            return false;
+        }
+        int inputClass = info.inputType & InputType.TYPE_MASK_CLASS;
+        int variation = info.inputType & InputType.TYPE_MASK_VARIATION;
+        int imeFlags = info.imeOptions;
+        return inputClass == InputType.TYPE_CLASS_TEXT
+                && variation == InputType.TYPE_TEXT_VARIATION_NORMAL
+                && (imeFlags & EditorInfo.IME_FLAG_FORCE_ASCII) == 0
+                && (imeFlags & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0;
     }
 
     private void onSpace() {
@@ -742,6 +1064,9 @@ public class XoboardService extends InputMethodService {
     }
 
     private void convertLastWord(int index) {
+        if (!canApplyActiveStyle()) {
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
